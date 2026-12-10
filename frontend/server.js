@@ -1264,9 +1264,38 @@ class ${cleanTitle.replace(/[^a-zA-Z0-9]/g, '') || 'SystemModule'}:
 // ---------------------------------------------------------------------------
 // 3. FULL-STACK HTTP SERVER & ROUTER
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// CORS helper (supports strict CORS_ORIGIN / FRONTEND_URL + localhost dev)
+// ---------------------------------------------------------------------------
+function resolveAllowedOrigin(reqOrigin) {
+  const configured = (process.env.CORS_ORIGIN || process.env.FRONTEND_URL || '').trim();
+  if (!configured || configured === '*') return '*';
+
+  const allowedList = configured.split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean);
+  const devOrigins = ['http://localhost:3000', 'http://localhost:3001', 'http://127.0.0.1:3000', 'http://127.0.0.1:3001'];
+  if (!reqOrigin) return allowedList[0] || '*';
+
+  const normalizedReq = reqOrigin.replace(/\/+$/, '');
+  if (devOrigins.includes(normalizedReq) || allowedList.includes(normalizedReq)) {
+    return reqOrigin;
+  }
+  for (const pattern of allowedList) {
+    if (pattern.includes('*')) {
+      const regexStr = '^' + pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[a-zA-Z0-9-]+') + '$';
+      if (new RegExp(regexStr, 'i').test(normalizedReq)) return reqOrigin;
+    }
+  }
+  return '';
+}
+
 function handleRequest(req, res) {
-  // Universal CORS Headers
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  // CORS Headers (uses CORS_ORIGIN / FRONTEND_URL when configured)
+  const reqOrigin = req.headers.origin;
+  const allowedOrigin = resolveAllowedOrigin(reqOrigin);
+  if (allowedOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+    if (allowedOrigin !== '*') res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
 
@@ -1516,18 +1545,23 @@ function handleRequest(req, res) {
   });
 }
 
-function createAndListen(port) {
+function createAndListen(port, host) {
   const s = http.createServer(handleRequest);
-  s.listen(port, () => {
+  const onListen = () => {
     console.log(`=======================================================`);
-    console.log(`🚀 VidAlzer Full-Stack Server is LIVE at: http://localhost:${port}`);
+    console.log(`🚀 VidAlzer Full-Stack Server is LIVE on port ${port}`);
     console.log(`📡 Backend APIs:`);
     console.log(`   - GET  /api/health`);
+    console.log(`   - GET  /api/video-info?v=:id`);
     console.log(`   - GET  /api/search?q=:query`);
     console.log(`   - POST /api/materials/generate`);
-    console.log(`✨ Open http://localhost:${port} in your browser`);
     console.log(`=======================================================`);
-  });
+  };
+  if (host) {
+    s.listen(port, host, onListen);
+  } else {
+    s.listen(port, onListen);
+  }
 
   s.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
@@ -1539,6 +1573,11 @@ function createAndListen(port) {
   return s;
 }
 
-// Bind to BOTH port 3000 AND 3001 simultaneously
-createAndListen(3000);
-createAndListen(3001);
+// In production (Render), bind to process.env.PORT on 0.0.0.0; locally bind to 3000 & 3001
+const ENV_PORT = process.env.PORT ? Number(process.env.PORT) : null;
+if (ENV_PORT) {
+  createAndListen(ENV_PORT, '0.0.0.0');
+} else {
+  createAndListen(3000);
+  createAndListen(3001);
+}
